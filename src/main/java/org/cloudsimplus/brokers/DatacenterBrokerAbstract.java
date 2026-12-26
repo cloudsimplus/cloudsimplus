@@ -29,6 +29,7 @@ import org.cloudsimplus.listeners.EventInfo;
 import org.cloudsimplus.listeners.EventListener;
 import org.cloudsimplus.listeners.Listeners;
 import org.cloudsimplus.schedulers.cloudlet.CloudletScheduler;
+import org.cloudsimplus.schedulers.vm.VmSchedulerSpaceShared;
 import org.cloudsimplus.traces.google.GoogleTaskEventsTraceReader;
 import org.cloudsimplus.util.InvalidEventDataTypeException;
 import org.cloudsimplus.utilizationmodels.UtilizationModel;
@@ -424,7 +425,7 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
 
     private boolean processCloudletEvents(final SimEvent evt) {
         return switch (evt.getTag()) {
-            case CloudSimTag.CLOUDLET_CREATION -> createWaitingCloudlets();
+            case CloudSimTag.CLOUDLET_CREATION -> createWaitingCloudlets(false);
             case CloudSimTag.CLOUDLET_RETURN -> processCloudletReturn(evt);
             case CloudSimTag.CLOUDLET_READY -> processCloudletReady(evt);
             /* The data of such a kind of event is a Runnable that has all
@@ -622,8 +623,9 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
                 processSuccessVmCreationInDatacenter(vm);
                 VmListeners.notifyOnHostPlacement(vm);
             } else {
-                vm.setFailed(true);
                 if (!vmCreation.isRetryFailedVms()) {
+                    // Failing the VM also marks its bound Cloudlets as unavailable.
+                    vm.setFailed(true);
                     vmWaitingList.remove(vm);
                     vmFailedList.add(vm);
                     LOGGER.warn(
@@ -650,9 +652,8 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
     }
 
     /// {@return true if all VMs submitted with no delay were created, false otherwise}
-    /// Only after those VMs are created, cloudlets creation is requested.
-    /// Otherwise, all waiting cloudlets would be sent to the
-    /// first created VM.
+    /// Unbound Cloudlets wait so they are not all mapped to the first VM.
+    /// Bound work on exclusive cores can start earlier when placement is retried.
     private boolean allNonDelayedVmsCreated() {
         return vmWaitingList.stream().noneMatch(vm -> vm.getSubmissionDelay() == 0);
     }
@@ -687,6 +688,10 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
             this.vmCreationRetrySent = true;
             schedule(vmCreation.getRetryDelay(), CloudSimTag.VM_CREATE_RETRY, null);
             vmCreation.incCurrentRetries();
+            // Bound work can release exclusive cores before the next placement attempt.
+            if (!vmExecList.isEmpty()) {
+                createWaitingCloudlets(true);
+            }
         }
         else shutdown();
     }
@@ -890,11 +895,43 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
 
         if (cloudlet.getVm().getCloudletScheduler().isEmpty()) {
             requestIdleVmDestruction(cloudlet.getVm());
+            releaseIdleVmsForRetry();
             return true;
         }
 
         requestVmDestructionAfterAllCloudletsFinished();
         return true;
+    }
+
+    private static boolean usesExclusiveCores(final Vm vm) {
+        return vm.isCreated() && vm.getHost().getVmScheduler() instanceof VmSchedulerSpaceShared;
+    }
+
+    /// With the default policy, wait for all dispatched work (including delayed
+    /// submissions) to return. Keep VMs available for any unbound work.
+    private void releaseIdleVmsForRetry() {
+        if (vmDestructionDelayFunction != DEF_VM_DESTRUCTION_DELAY_FUNC ||
+            vmCreation.getRetries() == 0 || vmWaitingList.isEmpty()) {
+            return;
+        }
+
+        if (cloudletFinishedList.size() != cloudletCreatedList.size() || cloudletWaitingList.isEmpty()) {
+            return;
+        }
+
+        if (cloudletWaitingList.stream().anyMatch(c -> !c.isBoundToVm() || c.getVm().isCreated())) {
+            return;
+        }
+
+        for (final var vm : vmExecList) {
+            if (!usesExclusiveCores(vm) || vm.isShuttingDown() || vm.isStartingUp()) {
+                continue;
+            }
+
+            if (((VmAbstract)vm).hasStartedSomeCloudlet() && vm.getCloudletScheduler().isEmpty()) {
+                vm.shutdown();
+            }
+        }
     }
 
     /// Request the destruction of VMs after all running cloudlets have finished and returned to the broker.
@@ -1003,7 +1040,7 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
         schedule(CloudSimTag.CLOUDLET_CREATION);
     }
 
-    private boolean createWaitingCloudlets() {
+    private boolean createWaitingCloudlets(final boolean boundToSpaceSharedVmOnly) {
         /* Uses Iterator to remove Cloudlets from the waiting list
          * while iterating over that List. This avoids the collection of successfully
          * created Cloudlets into a separate list.
@@ -1013,6 +1050,10 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
         for (final var iterator = cloudletWaitingList.iterator(); iterator.hasNext(); ) {
             final CloudletSimple cloudlet = (CloudletSimple)iterator.next();
             if (!cloudlet.getLastTriedDatacenter().equals(Datacenter.NULL)) {
+                continue;
+            }
+
+            if (boundToSpaceSharedVmOnly && (!cloudlet.isBoundToVm() || !usesExclusiveCores(cloudlet.getVm()))) {
                 continue;
             }
 
