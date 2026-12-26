@@ -692,6 +692,7 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
             // Bound work can release exclusive cores before the next placement attempt.
             if (!vmExecList.isEmpty()) {
                 createWaitingCloudlets(true);
+                releaseVmsIdleBeforeFirstRetry();
             }
         }
         else shutdown();
@@ -902,6 +903,20 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
 
         requestVmDestructionAfterAllCloudletsFinished();
         return true;
+    }
+
+    /// A delayed VM request may fail after other VMs have already returned their work.
+    private void releaseVmsIdleBeforeFirstRetry() {
+        if (vmCreation.getRetries() != 1 || cloudletFinishedList.isEmpty()) {
+            return;
+        }
+
+        for (final var vm : vmExecList) {
+            final CloudletScheduler scheduler = vm.getCloudletScheduler();
+            if (scheduler.isEmpty() && scheduler.hasFinishedCloudlets()) {
+                releaseIdleVmForRetry(vm);
+            }
+        }
     }
 
     private static boolean usesExclusiveCores(final Vm vm) {

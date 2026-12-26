@@ -109,6 +109,17 @@ final class SpaceSharedVmPlacementIT {
     }
 
     @Test
+    void releasesVmThatBecameIdleBeforeTheFirstRejection() {
+        final Vm first = submitVm(2, 500, 1, 500, false);
+        final Vm delayed = submitVm(2, 500, 1, 500, false);
+        delayed.setSubmissionDelay(3);
+
+        runScenario(1, 2);
+        assertTrue(broker.getCloudletSubmittedList().getFirst().getFinishTime() < delayed.getSubmissionDelay());
+        assertTrue(delayed.getStartTime() >= first.getFinishTime());
+    }
+
+    @Test
     void usesFallbackDatacenterBeforeWaitingForCores() {
         final Host other = HostSimple.of(new CoreCapacity(2, 1000));
         DatacenterSimple.of(simulation, List.of(other));
@@ -205,7 +216,7 @@ final class SpaceSharedVmPlacementIT {
     private void runScenario(final int concurrency, final int completed) {
         DatacenterSimple.of(simulation, List.of(host));
         simulation.start();
-        assertTrue(simulation.clock() < 40);
+
         assertEquals(concurrency, peak);
         assertEquals(completed, broker.getCloudletCreatedList().size());
         final List<Cloudlet> finished = broker.getCloudletFinishedList();
@@ -217,6 +228,7 @@ final class SpaceSharedVmPlacementIT {
         assertTrue(broker.getVmExecList().isEmpty());
         assertTrue(broker.getVmWaitingList().isEmpty());
         assertTrue(host.getVmList().isEmpty());
+        assertTrue(simulation.clock() < 40);
         assertEquals(0, active);
         assertEquals(2, freeCores(host));
     }
