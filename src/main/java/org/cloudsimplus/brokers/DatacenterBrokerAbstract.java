@@ -44,6 +44,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /// An abstract class for implementing [DatacenterBroker]s.
 ///
@@ -895,7 +896,7 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
 
         if (cloudlet.getVm().getCloudletScheduler().isEmpty()) {
             requestIdleVmDestruction(cloudlet.getVm());
-            releaseIdleVmsForRetry();
+            releaseIdleVmForRetry(cloudlet.getVm());
             return true;
         }
 
@@ -907,31 +908,37 @@ public non-sealed abstract class DatacenterBrokerAbstract extends CloudSimEntity
         return vm.isCreated() && vm.getHost().getVmScheduler() instanceof VmSchedulerSpaceShared;
     }
 
-    /// With the default policy, wait for all dispatched work (including delayed
-    /// submissions) to return. Keep VMs available for any unbound work.
-    private void releaseIdleVmsForRetry() {
+    /// A busy sibling VM must not prevent reuse of this VM's exclusive cores.
+    /// Preserve explicit idle policies and VMs still needed for unbound work.
+    private void releaseIdleVmForRetry(final Vm vm) {
         if (vmDestructionDelayFunction != DEF_VM_DESTRUCTION_DELAY_FUNC ||
             vmCreation.getRetries() == 0 || vmWaitingList.isEmpty()) {
             return;
         }
 
-        if (cloudletFinishedList.size() != cloudletCreatedList.size() || cloudletWaitingList.isEmpty()) {
+        if (!usesExclusiveCores(vm) || vm.isShuttingDown() || cloudletWaitingList.isEmpty()) {
             return;
         }
 
-        if (cloudletWaitingList.stream().anyMatch(c -> !c.isBoundToVm() || c.getVm().isCreated())) {
+        if (cloudletWaitingList.stream().anyMatch(c -> !c.isBoundToVm() || c.getVm().equals(vm))) {
             return;
         }
 
-        for (final var vm : vmExecList) {
-            if (!usesExclusiveCores(vm) || vm.isShuttingDown() || vm.isStartingUp()) {
-                continue;
-            }
-
-            if (((VmAbstract)vm).hasStartedSomeCloudlet() && vm.getCloudletScheduler().isEmpty()) {
-                vm.shutdown();
-            }
+        if (!hasPendingSubmission(vm)) {
+            vm.shutdown();
         }
+    }
+
+    /// Delayed submissions may still be in transit even with an empty scheduler.
+    private boolean hasPendingSubmission(final Vm vm) {
+        if (cloudletCreatedList.size() == cloudletFinishedList.size()) {
+            return false;
+        }
+
+        final Predicate<SimEvent> pending = evt -> evt.getTag() == CloudSimTag.CLOUDLET_SUBMIT &&
+            evt.getData() instanceof Cloudlet c && c.getVm().equals(vm);
+        final var events = getSimulation().events();
+        return events.isThereAnyFutureEvt(pending) || events.findFirstDeferred(getDatacenter(vm), pending) != SimEvent.NULL;
     }
 
     /// Request the destruction of VMs after all running cloudlets have finished and returned to the broker.

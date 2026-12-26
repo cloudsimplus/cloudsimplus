@@ -95,6 +95,20 @@ final class SpaceSharedVmPlacementIT {
     }
 
     @Test
+    void releasesOneCoreWhileAnotherVmIsStillBusy() {
+        final Vm shortVm = submitVm(1, 500, 1, 1000, false);
+        final Vm longVm = submitVm(1, 500, 1, 15000, false);
+        final Vm waiting = submitVm(1, 500, 1, 1000, false);
+
+        runScenario(2, 3);
+        assertTrue(waiting.getStartTime() >= shortVm.getFinishTime());
+        final List<Cloudlet> tasks = broker.getCloudletSubmittedList();
+        assertSame(longVm, tasks.get(1).getVm());
+        assertSame(waiting, tasks.get(2).getVm());
+        assertTrue(tasks.get(2).getFinishTime() < tasks.get(1).getFinishTime());
+    }
+
+    @Test
     void usesFallbackDatacenterBeforeWaitingForCores() {
         final Host other = HostSimple.of(new CoreCapacity(2, 1000));
         DatacenterSimple.of(simulation, List.of(other));
