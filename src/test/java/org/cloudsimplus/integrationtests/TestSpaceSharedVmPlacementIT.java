@@ -51,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Exercises exclusive core reuse and the four scheduling combinations in
 /// [CloudSim section 3.2](https://arxiv.org/pdf/0903.2525).
 @Timeout(10)
-final class SpaceSharedVmPlacementIT {
+final class TestSpaceSharedVmPlacementIT {
     private final CloudSimPlus simulation = new CloudSimPlus();
     private final DatacenterBroker broker = new DatacenterBrokerSimple(simulation);
     private final Host host = HostSimple.of(65536, 100000, 1000000, new CoreCapacity(2, 1000));
